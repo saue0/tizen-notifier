@@ -10,3 +10,8 @@ device-profile.xml
 .DS_Store
 docs/superpowers/
 .superpowers/
+node_modules
+certificats
+fix-install.sh
+package.json
+package-lock.json

@@ -100,7 +100,7 @@ namespace TizenNotifier
                         int n = 100;
                         foreach (var p in query.Split('&')) if (p.StartsWith("n=") && int.TryParse(p.Substring(2), out var x)) n = Math.Max(1, Math.Min(300, x));
                         return (200, new Dictionary<string, object> { ["log"] = Log.Tail(n) });
-                    case "POST /selftest": return (200, SelfTest.Run());
+                    case "POST /selftest": return (200, SelfTest.Run(req));
                     case "GET /probe": return (200, SelfTest.Probe());
                     case "POST /host": return (200, App.OnMain(() => Surface.Host(Json.A(req, "actions"))));
                     case "POST /notify": return Notes.Notify(req);

@@ -12,15 +12,24 @@ namespace TizenNotifier
     {
         public static Dictionary<string, object> Last = new Dictionary<string, object>();
 
-        public static Dictionary<string, object> Run()
+        public static Dictionary<string, object> Run(object req = null)
         {
+            var only = new List<string>();
+            var o = Json.A(req, "only");
+            if (o != null) foreach (var x in o) if (x is string s) only.Add(s);
+            if (Json.S(req, "only") is string one) only.Add(one);
+            bool Want(string n) => only.Count == 0 || only.Contains(n);
+            Log.W("selftest start" + (only.Count > 0 ? " only " + string.Join(",", only) : ""));
             var r = App.OnMain(() =>
             {
                 var d = new Dictionary<string, object>();
                 void T(string name, Action a)
                 {
+                    if (!Want(name)) return;
+                    Log.W("selftest " + name + " start");
                     try { a(); d[name] = "ok"; }
                     catch (Exception e) { d[name] = (e.InnerException ?? e).GetType().Name + ": " + (e.InnerException ?? e).Message; }
+                    Log.W("selftest " + name + " end: " + d[name]);
                 }
                 T("text", Text); T("image", Image); T("gif", Gif); T("lottie", Lottie); T("video", Video);
                 T("layout", Layout); T("shadow", Shadow); T("gradient", Gradient); T("keyframes", Frames);
@@ -43,8 +52,17 @@ namespace TizenNotifier
         [MethodImpl(MethodImplOptions.NoInlining)]
         private static void Gradient()
         {
-            using (var v = new View())
-                v.Background = new PropertyMap().Add(Visual.Property.Type, new PropertyValue((int)Visual.Type.Gradient));
+            // A gradient visual without StopColor/StopOffset arrays crashes NUI's native renderer (found on salon60, 6.0.9).
+            var off = new PropertyArray(); off.Add(new PropertyValue(0f)); off.Add(new PropertyValue(1f));
+            var col = new PropertyArray();
+            col.Add(new PropertyValue(new Vector4(1f, 0f, 0f, 1f))); col.Add(new PropertyValue(new Vector4(0f, 0f, 1f, 1f)));
+            var map = new PropertyMap()
+                .Add(Visual.Property.Type, new PropertyValue((int)Visual.Type.Gradient))
+                .Add(GradientVisualProperty.StartPosition, new PropertyValue(new Vector2(-0.5f, 0f)))
+                .Add(GradientVisualProperty.EndPosition, new PropertyValue(new Vector2(0.5f, 0f)))
+                .Add(GradientVisualProperty.StopOffset, new PropertyValue(off))
+                .Add(GradientVisualProperty.StopColor, new PropertyValue(col));
+            using (var v = new View()) { v.Background = map; }
         }
         [MethodImpl(MethodImplOptions.NoInlining)] private static void Frames() { var k = new KeyFrames(); k.Add(0f, new PropertyValue(1f)); k.Dispose(); }
         [MethodImpl(MethodImplOptions.NoInlining)]
@@ -56,16 +74,47 @@ namespace TizenNotifier
 #else
         [MethodImpl(MethodImplOptions.NoInlining)] private static void Text() { using (var t = new TextLabel("x") { EnableMarkup = true, MultiLine = true, Ellipsis = true }) { } }
         [MethodImpl(MethodImplOptions.NoInlining)] private static void Image() { using (var i = new ImageView()) { } }
-        [MethodImpl(MethodImplOptions.NoInlining)] private static void Gif() { using (var g = new AnimatedImageView()) { } }
-        [MethodImpl(MethodImplOptions.NoInlining)] private static void Lottie() { using (var l = new LottieAnimationView()) { } }
+        [MethodImpl(MethodImplOptions.NoInlining)] private static void Gif() {
+#if TIZEN9
+            var t = typeof(View).Assembly.GetType("Tizen.NUI.BaseComponents.AnimatedImageView");
+            if (t != null) { using (var g = (IDisposable)Activator.CreateInstance(t)) { } }
+            else { using (var i = new ImageView()) { } }
+#else
+            using (var g = new AnimatedImageView()) { }
+#endif
+        }
+        [MethodImpl(MethodImplOptions.NoInlining)] private static void Lottie() {
+#if TIZEN9
+            var t = typeof(View).Assembly.GetType("Tizen.NUI.BaseComponents.LottieAnimationView");
+            if (t == null) throw new NotSupportedException("not on this Tizen build");
+            var ctor = t.GetConstructor(new[] { typeof(float), typeof(bool) });
+            if (ctor == null) throw new NotSupportedException("no LottieAnimationView constructor");
+            using (var l = (IDisposable)ctor.Invoke(new object[] { 1f, true })) { }
+#else
+            using (var l = new LottieAnimationView()) { }
+#endif
+        }
         [MethodImpl(MethodImplOptions.NoInlining)] private static void Video() { using (var v = new VideoView()) { } }
         [MethodImpl(MethodImplOptions.NoInlining)] private static void Layout() { using (var v = new View { Layout = new LinearLayout() }) { } }
-        [MethodImpl(MethodImplOptions.NoInlining)] private static void Shadow() { using (var v = new View { BoxShadow = new Tizen.NUI.Shadow(10f, new Vector2(0, 4), Color.Black, new Vector2(0, 0)) }) { } }
+        [MethodImpl(MethodImplOptions.NoInlining)] private static void Shadow()
+        {
+            using (var v = new View())
+                Build.SetShadow(v, new Dictionary<string, object> { ["blur"] = 10.0, ["x"] = 0.0, ["y"] = 4.0, ["color"] = "#000000" });
+        }
         [MethodImpl(MethodImplOptions.NoInlining)]
         private static void Gradient()
         {
-            using (var v = new View())
-                v.Background = new PropertyMap().Add(Visual.Property.Type, new PropertyValue((int)Visual.Type.Gradient));
+            // A gradient visual without StopColor/StopOffset arrays crashes NUI's native renderer (found on salon60, 6.0.9).
+            var off = new PropertyArray(); off.Add(new PropertyValue(0f)); off.Add(new PropertyValue(1f));
+            var col = new PropertyArray();
+            col.Add(new PropertyValue(new Vector4(1f, 0f, 0f, 1f))); col.Add(new PropertyValue(new Vector4(0f, 0f, 1f, 1f)));
+            var map = new PropertyMap()
+                .Add(Visual.Property.Type, new PropertyValue((int)Visual.Type.Gradient))
+                .Add(GradientVisualProperty.StartPosition, new PropertyValue(new Vector2(-0.5f, 0f)))
+                .Add(GradientVisualProperty.EndPosition, new PropertyValue(new Vector2(0.5f, 0f)))
+                .Add(GradientVisualProperty.StopOffset, new PropertyValue(off))
+                .Add(GradientVisualProperty.StopColor, new PropertyValue(col));
+            using (var v = new View()) { v.Background = map; }
         }
         [MethodImpl(MethodImplOptions.NoInlining)] private static void Frames() { var k = new KeyFrames(); k.Add(0f, new PropertyValue(1f)); k.Dispose(); }
         [MethodImpl(MethodImplOptions.NoInlining)]

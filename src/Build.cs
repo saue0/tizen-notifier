@@ -169,7 +169,7 @@ namespace TizenNotifier
 #if TIZEN5
                     warn.Add("radius not supported on Tizen 5 (square corners)"); return;
 #else
-                    if (v is ImageView) { warn.Add("radius on an image is applied by a clipping box"); return; } v.CornerRadius = F(val); return;
+                    if (v is ImageView) { warn.Add("radius on an image is applied by a clipping box"); return; } SetCornerRadius(v, F(val), warn); return;
 #endif
                 case "opacity": v.Opacity = F(val); return;
                 case "visible": if (Bool(val)) v.Show(); else v.Hide(); return;
@@ -232,6 +232,10 @@ namespace TizenNotifier
                 case "text_shadow":
 #if TIZEN5
                     warn.Add("text_shadow not supported on Tizen 5"); return;
+#elif TIZEN9
+                    try { SetTextShadow(t, val as Dictionary<string, object>); }
+                    catch (Exception e) { warn.Add("text_shadow: " + (e.InnerException ?? e).Message); }
+                    return;
 #else
                     var ts = val as Dictionary<string, object>;
                     t.TextShadow = new TextShadow(Col(Json.Get(ts, "color") ?? "#000000"), new Vector2((float)Json.N(ts, "x", 2), (float)Json.N(ts, "y", 2)), (float)Json.N(ts, "blur", 2)); return;
@@ -261,7 +265,7 @@ namespace TizenNotifier
             bool reverse = Json.B(s, "reverse", false);
             var fill = new View { Name = "progress-fill", Position = Ps(0, 0), Size = Sz(reverse ? 0 : w, h), BackgroundColor = Col(Json.Get(s, "color") ?? "#4aa3ff") };
 #if !TIZEN5
-            try { fill.CornerRadius = F(Json.Get(s, "radius") ?? 0.0); } catch (Exception) { }
+            SetCornerRadius(fill, F(Json.Get(s, "radius") ?? 0.0), warn);
 #endif
             v.Add(fill);
             double ms = Json.N(s, "ms", Json.N(n.Req, "duration", 10) * 1000);
@@ -352,20 +356,111 @@ namespace TizenNotifier
                 .Add(GradientVisualProperty.StopOffset, new PropertyValue(off))
                 .Add(GradientVisualProperty.StopColor, new PropertyValue(col));
 #if !TIZEN5
-            if (s.ContainsKey("radius")) map.Add(Visual.Property.CornerRadius, new PropertyValue(F(s["radius"])));
+            if (s.ContainsKey("radius"))
+            {
+#if TIZEN9
+                // The Tizen.NET 6 reference (used by the Tizen 9 build) has no Visual.Property.CornerRadius; read it from the TV's runtime.
+                var fld = typeof(Visual.Property).GetField("CornerRadius", BindingFlags.Public | BindingFlags.Static);
+                if (fld != null) map.Add((int)fld.GetValue(null), new PropertyValue(F(s["radius"])));
+#else
+                map.Add(Visual.Property.CornerRadius, new PropertyValue(F(s["radius"])));
+#endif
+            }
 #endif
             v.Background = map;
         }
 
-        private static void SetShadow(View v, Dictionary<string, object> sh)
+#if TIZEN9
+        // The TV's NUI library differs from the Tizen.NET 6 reference: View.CornerRadius is a Vector4 on some
+        // firmware and a float on others. Go through reflection so either works.
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static void SetCornerRadiusCore(View v, float r)
+        {
+            var pi = typeof(View).GetProperty("CornerRadius", BindingFlags.Public | BindingFlags.Instance);
+            if (pi == null) throw new NotSupportedException("radius not supported on this Tizen build");
+            if (pi.PropertyType == typeof(Vector4)) pi.SetValue(v, new Vector4(r, r, r, r));
+            else if (pi.PropertyType == typeof(float)) pi.SetValue(v, r);
+            else throw new NotSupportedException("CornerRadius is " + pi.PropertyType.Name);
+        }
+#elif !TIZEN5
+        // Isolate the call so a JIT-time MissingMethodException stays local to this node.
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static void SetCornerRadiusCore(View v, float r) { v.CornerRadius = r; }
+#endif
+        private static void SetCornerRadius(View v, float r, List<object> warn)
+        {
+#if TIZEN5
+            if (r <= 0) return;
+            warn.Add("radius not supported on this Tizen build");
+#else
+            if (r <= 0) return;
+            try { SetCornerRadiusCore(v, r); }
+            catch (Exception e) { warn.Add("radius: " + (e.InnerException ?? e).Message); }
+#endif
+        }
+
+        internal static void SetShadow(View v, Dictionary<string, object> sh)
         {
 #if TIZEN5
             throw new NotSupportedException("box shadow not supported on Tizen 5");
+#elif TIZEN9
+            SetShadowReflect(v, sh);
 #else
-            v.BoxShadow = new Shadow((float)Json.N(sh, "blur", 20), new Vector2((float)Json.N(sh, "x", 0), (float)Json.N(sh, "y", 6)),
-                Col(Json.Get(sh, "color") ?? "#000000aa"), new Vector2((float)Json.N(sh, "spread", 0), (float)Json.N(sh, "spread", 0)));
+            SetShadowCore(v, sh);
 #endif
         }
+
+#if TIZEN9
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static void SetShadowReflect(View v, Dictionary<string, object> sh)
+        {
+            var prop = typeof(View).GetProperty("BoxShadow", BindingFlags.Public | BindingFlags.Instance);
+            var st = typeof(View).Assembly.GetType("Tizen.NUI.Shadow");
+            if (prop == null || st == null) throw new NotSupportedException("box shadow not supported on this Tizen build");
+            float blur = (float)Json.N(sh, "blur", 20), ox = (float)Json.N(sh, "x", 0), oy = (float)Json.N(sh, "y", 6), sp = (float)Json.N(sh, "spread", 0);
+            var color = Col(Json.Get(sh, "color") ?? "#000000aa");
+            var ctor = st.GetConstructor(new[] { typeof(float), typeof(Color), typeof(Vector2), typeof(Vector2) });
+            object obj;
+            if (ctor != null) obj = ctor.Invoke(new object[] { blur, color, new Vector2(ox, oy), new Vector2(sp, sp) });
+            else
+            {
+                obj = Activator.CreateInstance(st);
+                st.GetProperty("BlurRadius")?.SetValue(obj, blur);
+                st.GetProperty("Color")?.SetValue(obj, color);
+                st.GetProperty("Offset")?.SetValue(obj, new Vector2(ox, oy));
+                st.GetProperty("Extents")?.SetValue(obj, new Vector2(sp, sp));
+            }
+            prop.SetValue(v, obj);
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static void SetTextShadow(TextLabel t, Dictionary<string, object> ts)
+        {
+            var prop = typeof(TextLabel).GetProperty("TextShadow", BindingFlags.Public | BindingFlags.Instance);
+            var tt = typeof(View).Assembly.GetType("Tizen.NUI.TextShadow");
+            if (prop == null || tt == null) throw new NotSupportedException("text_shadow not supported on this Tizen build");
+            float x = (float)Json.N(ts, "x", 2), y = (float)Json.N(ts, "y", 2), blur = (float)Json.N(ts, "blur", 2);
+            var color = Col(Json.Get(ts, "color") ?? "#000000");
+            var ctor = tt.GetConstructor(new[] { typeof(Color), typeof(Vector2), typeof(float) });
+            object obj;
+            if (ctor != null) obj = ctor.Invoke(new object[] { color, new Vector2(x, y), blur });
+            else
+            {
+                obj = Activator.CreateInstance(tt);
+                tt.GetProperty("Color")?.SetValue(obj, color);
+                tt.GetProperty("Offset")?.SetValue(obj, new Vector2(x, y));
+                tt.GetProperty("BlurRadius")?.SetValue(obj, blur);
+            }
+            prop.SetValue(t, obj);
+        }
+#elif !TIZEN5
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static void SetShadowCore(View v, Dictionary<string, object> sh)
+        {
+            v.BoxShadow = new Shadow((float)Json.N(sh, "blur", 20), new Vector2((float)Json.N(sh, "x", 0), (float)Json.N(sh, "y", 6)),
+                Col(Json.Get(sh, "color") ?? "#000000aa"), new Vector2((float)Json.N(sh, "spread", 0), (float)Json.N(sh, "spread", 0)));
+        }
+#endif
 
         private static void SetSrc(View v, string type, string src, Dictionary<string, object> s, List<object> warn)
         {
@@ -477,11 +572,40 @@ namespace TizenNotifier
 #endif
 
 #if TIZEN5
-        // API5: no AnimatedImageView; DALi's image visual plays .gif files itself. No Lottie.
+        // No AnimatedImageView; DALi's image visual plays .gif files itself. No Lottie.
         [MethodImpl(MethodImplOptions.NoInlining)] private static View MakeGif() => new ImageView();
         [MethodImpl(MethodImplOptions.NoInlining)] private static View MakeLottie() => throw new NotSupportedException("Lottie not supported on Tizen 5");
         [MethodImpl(MethodImplOptions.NoInlining)] private static void SetGif(View v, string src) { ((ImageView)v).ResourceUrl = src; }
         [MethodImpl(MethodImplOptions.NoInlining)] private static void SetLottie(View v, string src, int loop) { throw new NotSupportedException("Lottie not supported on Tizen 5"); }
+#elif TIZEN9
+        // The Tizen.NET 6 reference has no AnimatedImageView/LottieAnimationView, but the TV's NUI
+        // runtime does. Create them by reflection; fall back to ImageView (DALi plays .gif itself) if absent.
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static View MakeGif()
+        {
+            var t = typeof(View).Assembly.GetType("Tizen.NUI.BaseComponents.AnimatedImageView");
+            return t != null ? (View)Activator.CreateInstance(t) : new ImageView();
+        }
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static View MakeLottie()
+        {
+            var t = typeof(View).Assembly.GetType("Tizen.NUI.BaseComponents.LottieAnimationView");
+            if (t == null) throw new NotSupportedException("Lottie not supported on this Tizen build");
+            var ctor = t.GetConstructor(new[] { typeof(float), typeof(bool) });
+            if (ctor != null) return (View)ctor.Invoke(new object[] { 1f, true });
+            return (View)Activator.CreateInstance(t);
+        }
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static void SetGif(View v, string src)
+        {
+            Reflect.Set(v, "ResourceUrl", src);
+            if (v.GetType().Name == "AnimatedImageView") { try { Reflect.Call(v, "Play", null); } catch (Exception) { } }
+        }
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static void SetLottie(View v, string src, int loop)
+        {
+            Reflect.Set(v, "URL", src); Reflect.Set(v, "LoopCount", loop); Reflect.Call(v, "Play", null);
+        }
 #else
         [MethodImpl(MethodImplOptions.NoInlining)] private static View MakeGif() => new AnimatedImageView();
         [MethodImpl(MethodImplOptions.NoInlining)] private static View MakeLottie() => new LottieAnimationView();
@@ -496,16 +620,11 @@ namespace TizenNotifier
         [MethodImpl(MethodImplOptions.NoInlining)]
         public static bool StopMedia(object k)
         {
-#if !TIZEN5
-            if (k is LottieAnimationView l)
-            {
-                try { l.Stop(); } catch (Exception) { }
-                try { l.Unparent(); } catch (Exception) { }
-                l.Dispose();
-                return true;
-            }
-#endif
-            return false;
+            if (k == null || k.GetType().Name != "LottieAnimationView") return false;
+            try { Reflect.Call(k, "Stop", null); } catch (Exception) { }
+            try { Reflect.Call(k, "Unparent", null); } catch (Exception) { }
+            try { (k as IDisposable)?.Dispose(); } catch (Exception) { }
+            return true;
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)] private static View MakeVideo() => new VideoView();
@@ -605,7 +724,7 @@ namespace TizenNotifier
             if (u == typeof(Position2D)) return new Position2D((int)A(0), (int)A(1));
             if (u == typeof(Vector2)) return new Vector2(A(0), A(1));
             if (u == typeof(Vector3)) return new Vector3(A(0), A(1), A(2));
-            if (u == typeof(Vector4)) return new Vector4(A(0), A(1), A(2), A(3));
+            if (u == typeof(Vector4)) { if (l == null) { float v = Build.F(j); return new Vector4(v, v, v, v); } return new Vector4(A(0), A(1), A(2), A(3)); }
             if (u == typeof(Rectangle)) return new Rectangle((int)A(0), (int)A(1), (int)A(2), (int)A(3));
             if (u == typeof(PropertyMap) && j is Dictionary<string, object> d)
             {

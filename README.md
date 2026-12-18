@@ -88,6 +88,12 @@ Details:
   from a file at build time so they never appear on a command line.
 - Tizen 5 build: TFM `tizen50`, `Tizen.NET` 5.0.0.*, `<DefineConstants>TIZEN5</DefineConstants>`, manifest
   `api-version="5.0"`. `build.sh` switches these for the TVs in `TIZEN5_TVS`.
+- Tizen 9 build: TFM `net6.0-tizen9.0`, `<DefineConstants>TIZEN9</DefineConstants>`, manifest `api-version="6.0"`, for
+  the TVs in `TIZEN9_TVS`. It compiles with `Microsoft.NET.Sdk` and Samsung's Tizen workload (no `Tizen.NET` package
+  reference). `build.sh` builds the `TIZEN9_SDK_IMAGE` image from `docker/tizen9-sdk.Dockerfile` on first use (the
+  workload installer downloads from NuGet/GitHub). This is the build for a Tizen 9.0 TV; `radius`, `shadow`,
+  `text_shadow`, `lottie` and `gif` go through reflection because the Tizen.NET 6 reference used for the compile does
+  not declare the TV's newer NUI API.
 - Before installing, the certificate's `device-profile.xml` goes to `/home/owner/share/tmp/sdk_tools/` on the TV
   (`build.sh install` does this).
 - If developer shell (i.e., Tizen 5) is disabled, installs work, but remote uninstall doesn't.

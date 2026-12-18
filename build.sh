@@ -16,12 +16,14 @@ usage() { sed -n 3,4p "$0" | sed 's/^# *//'; exit 2; }
 : "${TOKEN_FILE:=$HERE/secrets/token-{tv}}"             # per-TV token; created on first build
 : "${ALLOW:=}"                                           # comma-separated hosts the TV may fetch from / call back to
 : "${TIZEN5_TVS:=}"                                      # space-separated TV names that run Tizen 5
+: "${TIZEN9_TVS:=}"                                      # space-separated TV names that run Tizen 9
 : "${HA_URL:=}"                                          # Home Assistant base URL for dashboards (optional)
 : "${HA_TOKEN_FILE:=}"                                   # per-TV token of a non-admin HA user; {tv} = TV name
 : "${RELAY_URL:=}"                                       # video relay base URL (relay/; optional)
 : "${RELAY_TOKEN_FILE:=}"                                # the relay's token, if it has one
 : "${BUILD_DOCKER:=docker}"
 : "${SDK_IMAGE:=mcr.microsoft.com/dotnet/sdk:6.0}"
+: "${TIZEN9_SDK_IMAGE:=tizen-notifier-sdk:tizen9}"       # dotnet 6 SDK + Tizen workload (built from docker/tizen9-sdk.Dockerfile)
 : "${TIZEN_TOOLS_IMAGE:=}"                               # empty = use sdb and tizen from this machine
 : "${INSTALL_DOCKER:=docker}"
 : "${TIZEN_STUDIO:=}"                                    # Tizen Studio dir holding tools/ (default: common locations)
@@ -44,9 +46,20 @@ case "$cmd" in
     fi
     tfm=tizen80
     for t in $TIZEN5_TVS; do [ "$t" = "$tv" ] && tfm=tizen50; done
+    for t in $TIZEN9_TVS; do [ "$t" = "$tv" ] && tfm=net6.0-tizen9.0; done
     ver=$(sed -n 's/.*package="TizNotify1" version="\([^"]*\)".*/\1/p' "$HERE/src/tizen-manifest.xml")
     [ -n "$ver" ] || { echo "no version in src/tizen-manifest.xml" >&2; exit 1; }
 
+    img=$SDK_IMAGE
+    if [ "$tfm" = net6.0-tizen9.0 ]; then
+      img=$TIZEN9_SDK_IMAGE
+      if ! $BUILD_DOCKER image inspect "$img" >/dev/null 2>&1; then
+        echo "building $img (dotnet 6 SDK + Tizen workload)..." >&2
+        D=$(mktemp -d "$HERE/.dock.XXXXXX"); cp "$HERE/docker/tizen9-sdk.Dockerfile" "$D/Dockerfile"
+        tar cf - -C "$D" . | $BUILD_DOCKER build -t "$img" - >&2 || { rm -rf "$D"; echo "could not build $img" >&2; exit 1; }
+        rm -rf "$D"
+      fi
+    fi
     ST=$(mktemp -d "$HERE/.stage.XXXXXX"); chmod 700 "$ST"; trap 'rm -rf "$ST"' EXIT
     mkdir -m 700 "$ST/cert"
     cp "$CERT_DIR/author.p12" "$CERT_DIR/distributor.p12" "$CERT_DIR/password" "$ST/cert/"
@@ -82,12 +95,16 @@ if [ "$tfm" = tizen50 ]; then
   sed -i 's#<TargetFramework>tizen80</TargetFramework>#<TargetFramework>tizen50</TargetFramework><DefineConstants>\$(DefineConstants);TIZEN5</DefineConstants>#; s#Include="Tizen.NET" Version="8.0.0.\*"#Include="Tizen.NET" Version="5.0.0.*"#' src/TizenNotifier.csproj
   sed -i 's/api-version="6.0"/api-version="5.0"/' src/tizen-manifest.xml
 fi
+if [ "$tfm" = net6.0-tizen9.0 ]; then
+  sed -i 's#Tizen.NET.Sdk/1.1.9#Microsoft.NET.Sdk#; s#<TargetFramework>tizen80</TargetFramework>#<TargetFramework>net6.0-tizen9.0</TargetFramework><DefineConstants>\$(DefineConstants);TIZEN9</DefineConstants>#; /Include="Tizen.NET"/d' src/TizenNotifier.csproj
+  sed -i 's/api-version="6.0"/api-version="9.0"/' src/tizen-manifest.xml
+fi
 cd src
 dotnet build -c Release -nologo -v minimal >&2 || { rm -rf /work/cert; exit 1; }
 rm -rf /work/cert
 cat bin/Release/$tfm/TizNotify1-$ver.tpk
 EOF
-    } | $BUILD_DOCKER run --rm -i -v tizen-notifier-nuget:/root/.nuget/packages "$SDK_IMAGE" bash -s > "$TPK.partial" \
+    } | $BUILD_DOCKER run --rm -i -v tizen-notifier-nuget:/root/.nuget/packages "$img" bash -s > "$TPK.partial" \
       || { rm -f "$TPK.partial"; echo "BUILD FAILED" >&2; exit 1; }
     [ -s "$TPK.partial" ] || { rm -f "$TPK.partial"; echo "BUILD FAILED (no package)" >&2; exit 1; }
     mv "$TPK.partial" "$TPK"; chmod 600 "$TPK"
